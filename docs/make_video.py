@@ -1,15 +1,13 @@
 """Render a side-by-side video: raster-scan AR vs. InterlacedAR decoding.
 
-Image pairs are shown one after another. In each pair the LlamaGen sample
-(llamagen_XX.png) is revealed on the raster-scan panel and the InterlacedAR
-sample (interlacedar_XX.png) on the InterlacedAR panel, both on a 16x16 token
-grid. Both panels share one clock: one step = one forward pass of the
-Transformer. After InterlacedAR finishes (10 steps), the raster side is
-fast-forwarded so the viewer sees it complete.
+The same image is revealed on a 16x16 token grid under the two schedules.
+Both panels share one clock: one step = one forward pass of the Transformer.
+After InterlacedAR finishes (10 steps), the raster side is fast-forwarded so
+the viewer sees it complete.
 
 Usage (PowerShell):
     python make_video.py --out assets/video/decode_schedule.mp4
-    python make_video.py --stills <some temp dir> --pairs 01 02
+    python make_video.py --stills <some temp dir> --images a.png b.png
 """
 import argparse
 import math
@@ -157,10 +155,8 @@ def grid_base(fill=None):
 
 
 class Segment:
-    def __init__(self, raster_image_path, interlaced_image_path):
-        # The raster panel shows the LlamaGen sample, the InterlacedAR panel the InterlacedAR sample.
-        self.raster_img = Image.open(raster_image_path).convert("RGB").resize((PANEL, PANEL), Image.LANCZOS)
-        im = np.asarray(Image.open(interlaced_image_path).convert("RGB").resize((256, 256), Image.LANCZOS))
+    def __init__(self, image_path):
+        im = np.asarray(Image.open(image_path).convert("RGB").resize((256, 256), Image.LANCZOS))
         self.img = Image.fromarray(im).resize((PANEL, PANEL), Image.LANCZOS)
         token_color = im.reshape(N, 256 // N, N, 256 // N, 3).mean(axis=(1, 3))
         self.seq, self.steps = build_schedule()
@@ -253,7 +249,7 @@ def render_frame(seg, t, T, fonts):
     # --- raster-scan panel ---
     x0 = PANEL_X[0]
     alpha, rings = raster_state(seg, t)
-    frame.paste(compose(seg.empty, seg.raster_img, alpha, rings, hex_rgb(RASTER_COLOR)), (x0, IMG_Y))
+    frame.paste(compose(seg.empty, seg.img, alpha, rings, hex_rgb(RASTER_COLOR)), (x0, IMG_Y))
     n_r = int((alpha > 0).sum())
     d.text((x0, 62), "Raster-scan AR", font=fonts.title, fill=INK)
     d.text((x0, 122), "1 token per forward pass  ·  256 steps", font=fonts.sub, fill=MUTE)
@@ -293,7 +289,7 @@ def render_frame(seg, t, T, fonts):
     # --- summary and footer ---
     if t >= T_SYNC + T_FF:
         a = ease((t - T_SYNC - T_FF) / FADE)
-        text = "256 tokens each  ·  10 forward passes instead of 256  ·  16\u00d7 faster wall-clock sampling"
+        text = "Same 256 tokens  ·  10 forward passes instead of 256  ·  16\u00d7 faster wall-clock sampling"
         overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         ImageDraw.Draw(overlay).text((W / 2, SUMMARY_Y), text, font=fonts.summary, fill=INK + (int(255 * a),), anchor="ma")
         frame = Image.alpha_composite(frame.convert("RGBA"), overlay).convert("RGB")
@@ -310,8 +306,8 @@ def render_frame(seg, t, T, fonts):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     here = os.path.dirname(os.path.abspath(__file__))
-    ap.add_argument("--pairs", nargs="+", default=[f"{i:02d}" for i in range(1, 11)],
-                    help="sample indices: pair XX shows llamagen_XX.png (raster) and interlacedar_XX.png (InterlacedAR)")
+    ap.add_argument("--images", nargs="+", default=[
+        os.path.join(here, "assets", "samples", f"interlacedar_{i:02d}.png") for i in (1, 10, 3, 5)])
     ap.add_argument("--out", default=os.path.join(here, "assets", "video", "decode_schedule.mp4"))
     ap.add_argument("--stills", default=None, help="directory to dump a few key frames of the first image as PNG")
     ap.add_argument("--ffmpeg", default=None)
@@ -338,14 +334,13 @@ def main():
         stdin=subprocess.PIPE)
 
     still_times = [0.6, 2.4, 5.1, 7.3, 9.5, 12.5]
-    for idx in args.pairs:
-        seg = Segment(os.path.join(here, "assets", "samples", f"llamagen_{idx}.png"),
-                     os.path.join(here, "assets", "samples", f"interlacedar_{idx}.png"))
+    for path in args.images:
+        seg = Segment(path)
         for f in range(frames):
             t = f / FPS
             frame = render_frame(seg, t, T, fonts)
             proc.stdin.write(frame.tobytes())
-            if args.stills and idx == args.pairs[0]:
+            if args.stills and path == args.images[0]:
                 for st in still_times:
                     if abs(t - st) < 0.5 / FPS:
                         os.makedirs(args.stills, exist_ok=True)
@@ -354,7 +349,7 @@ def main():
     proc.wait()
     if proc.returncode != 0:
         raise SystemExit(f"ffmpeg failed with code {proc.returncode}")
-    print(f"wrote {args.out} ({len(args.pairs) * frames} frames, {len(args.pairs) * T:.1f} s)")
+    print(f"wrote {args.out} ({len(args.images) * frames} frames, {len(args.images) * T:.1f} s)")
 
 
 if __name__ == "__main__":
